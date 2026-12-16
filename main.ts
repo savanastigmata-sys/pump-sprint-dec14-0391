@@ -1,6 +1,6 @@
-// Dec 14 sprint bot: buy violent 30s momentum on liquid young coins with
-// broad inflow, take +15% quickly, cut on flow reversal, and keep guardrail
-// pace so the 20-coin round-trip bar is met inside the 6-hour final window.
+// Dec 14 sprint bot v2: buy violent 30s momentum on liquid young coins with
+// broad inflow, pyramid into winners that keep flowing, take +15% quickly,
+// cut on flow reversal, and keep guardrail pace for the 20-coin bar.
 import { runBot, type BotState, type Batch, type OrderInput } from './vendor/makefun-bot.ts';
 
 const SOL = 1_000_000_000n;
@@ -154,6 +154,21 @@ await runBot({
       const heldSec = nowTs - h.entryTs;
       const info = mints.get(mint);
       const flow60 = info ? flowStats(info, 60).net : 0;
+      // Pyramid: a winner still drawing inflow gets up to four capped adds
+      // before the +15% take-profit; each add is a fresh order under the
+      // 1%-of-real-reserve cap, sized like a fresh entry.
+      if (h.adds < 4 && ret >= 0.04 && ret < 0.14 && flow60 >= 0.5 && heldSec >= 10) {
+        const capA = state.maxBuyLamports(mint);
+        const freeA = state.freeCashLamports();
+        const wantA = BigInt(Math.floor(Math.min(2.0, (Number(freeA) / 1e9) * 0.2) * 1e9));
+        const amtA = capA < wantA ? capA : wantA;
+        if (amtA >= 11_000_000n && amtA + state.txFeeLamports() <= freeA && orders.length < state.hello.caps.max_orders_per_batch) {
+          orders.push({ side: 'buy', mint, quote_lamports: amtA, max_slippage_bps: 5000 });
+          h.adds += 1;
+          pendingMints.add(mint);
+          continue;
+        }
+      }
       let exit = false;
       if (h.filler) exit = true;
       else if (ret >= 0.15) exit = true;
@@ -195,7 +210,7 @@ await runBot({
         const fresh =
           age >= 10 &&
           age <= (behindPace ? 3600 : 900) &&
-          real >= (behindPace ? 2.0 : 9.0) &&
+          real >= (behindPace ? 2.0 : 5.0) &&
           info.trades >= 8 &&
           info.buyers.size >= 6 &&
           f.net >= (behindPace ? 0.4 : 1.2) &&
@@ -225,7 +240,7 @@ await runBot({
         if (cand.filler) {
           amt = 11_000_000n;
         } else {
-          const want = BigInt(Math.floor(Math.min(0.5, (Number(free) / 1e9) * 0.05) * 1e9));
+          const want = BigInt(Math.floor(Math.min(2.0, (Number(free) / 1e9) * 0.2) * 1e9));
           amt = cap < want ? cap : want;
         }
         if (amt < 11_000_000n || amt + state.txFeeLamports() > free) continue;
